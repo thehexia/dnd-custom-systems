@@ -1,0 +1,10 @@
+{
+  "jiraProject": "DND",
+  "verify": [
+    "npm --prefix games/road-to-survival ci",
+    "npm --prefix games/road-to-survival run prisma:generate",
+    "npm --prefix games/road-to-survival run test:unit",
+    "npm --prefix games/road-to-survival run build",
+    "npm --prefix games/road-to-survival run test:integration"
+  ]
+}
