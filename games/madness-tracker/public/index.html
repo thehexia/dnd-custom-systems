@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Madness Tracker</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <h1>Madness Tracker</h1>
+    <p id="status" role="status"></p>
+    <section id="welcome" hidden>
+      <button id="create">Create a room</button>
+      <p>Returning? Open your saved DM or character link.</p>
+    </section>
+    <section id="dm" hidden>
+      <h2>Party roster</h2>
+      <label for="return-link">DM return link</label>
+      <input id="return-link" readonly>
+      <form id="new-character">
+        <label for="name">Character name</label>
+        <div class="row">
+          <input id="name" name="name" maxlength="80" required>
+          <button>Add character</button>
+        </div>
+      </form>
+      <div id="invitation" hidden>
+        <label for="invite-link">Copy the private invitation for the new character</label>
+        <input id="invite-link" readonly>
+      </div>
+      <p id="empty">No characters yet.</p>
+      <ul id="roster"></ul>
+    </section>
+    <section id="player" hidden>
+      <h2 id="character-name"></h2>
+    </section>
+  </main>
+</body>
+</html>

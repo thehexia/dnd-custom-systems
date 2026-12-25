@@ -38,6 +38,8 @@ rules:
     - New or changed code that touches Postgres (via Prisma) must be covered by an integration
       test against a real database (e.g. Testcontainers for road-to-survival), not only a unit
       test with the database mocked.
+    - Each `##` group becomes one Jira card and one pull request, so make it reviewable on its own and leave the build and tests passing.
+    - Use as few groups as the work allows. Fold setup, tests and docs into the group that needs them.
 
 # Per-operation guidance (optional)
 # Add advisory guidance for how apply and archive work should be conducted.
