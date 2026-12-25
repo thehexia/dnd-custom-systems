@@ -13,6 +13,6 @@ Jira: DND-7
 Depends: DND-6
 
 
-- [ ] 2.1 Replace polling with authenticated event streams, initial and post-commit snapshots, heartbeat cleanup and reconnect handling. Integrate session ownership with stream lifetime.
-- [ ] 2.2 Display presence to the DM and refresh authorized views without losing drafts. Show reconnect status and document live behavior.
-- [ ] 2.3 Test multiple browser sessions against real PostgreSQL for immediate updates, cross-room and character isolation, disconnects, missed changes and duplicate prevention. Run the tracker build and suites.
+- [x] 2.1 Replace polling with authenticated event streams, initial and post-commit snapshots, heartbeat cleanup and reconnect handling. Integrate session ownership with stream lifetime.
+- [x] 2.2 Display presence to the DM and refresh authorized views without losing drafts. Show reconnect status and document live behavior.
+- [x] 2.3 Test multiple browser sessions against real PostgreSQL for immediate updates, cross-room and character isolation, disconnects, missed changes and duplicate prevention. Run the tracker build and suites.

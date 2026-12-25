@@ -103,7 +103,7 @@ test("DM and player recover their respective views after server restart", async 
   expect(returnedDm.data).not.toHaveProperty("password");
   expect(await api("session", returnedDm.data.token)).toEqual({
     status: 200,
-    data: { role: "dm", characters: [{ ...player.character, effects: [] }] },
+    data: { role: "dm", characters: [{ ...player.character, effects: [], connected: false }] },
   });
   expect(await api("session", returnedPlayer.data.token)).toEqual({
     status: 200,
@@ -162,7 +162,7 @@ test("credentials cannot read another character or change another room", async (
     status: 200,
     data: { role: "player", character: { ...first.character, effects: [] } },
   });
-  expect((await api("session", otherDm)).data.characters).toEqual([{ ...other.character, effects: [] }]);
+  expect((await api("session", otherDm)).data.characters).toEqual([{ ...other.character, effects: [], connected: false }]);
   expect((await api("session")).status).toBe(401);
   expect((await api("characters/" + other.character.id + "/effects/preview", first.token, {})).status).toBe(403);
   expect((await join(dm, "   ")).status).toBe(400);
@@ -237,13 +237,11 @@ test("DM records and resolves effects visible in a separate player browser", asy
     await browserExpect(dm.getByLabel("New DM password")).toHaveValue(/^[A-Za-z2-9]{10}$/);
     await player.goto(await invitation.inputValue());
     await player.getByLabel("Username", { exact: true }).fill("Neris");
-    await player.route("**/api/session", async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 5500));
-      await route.continue();
-    }, { times: 1 });
     await player.getByRole("button", { name: "Join room" }).click();
     await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible({ timeout: 8000 });
+    await browserExpect(dm.getByText("Online", { exact: true })).toBeVisible();
     await player.getByRole("button", { name: "Leave room" }).click();
+    await browserExpect(dm.getByText("Offline", { exact: true })).toBeVisible();
     await browserExpect(player.getByLabel("Username", { exact: true })).toHaveValue("Neris");
     await player.getByRole("button", { name: "Join room" }).click();
     await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible();
@@ -255,11 +253,84 @@ test("DM records and resolves effects visible in a separate player browser", asy
     await browserExpect(dm.getByText(/d100 1 · 2 min/)).toBeVisible();
     await browserExpect(player.getByText("No active effects.")).toBeVisible();
     await dm.getByRole("button", { name: "Record effect" }).click();
-    await browserExpect(player.getByText(/d100 1 · 2 min/)).toBeVisible({ timeout: 10_000 });
+    await browserExpect(player.getByText(/d100 1 · 2 min/)).toBeVisible({ timeout: 3_000 });
     await dm.getByRole("button", { name: "Mark expired" }).click();
-    await browserExpect(player.getByText(/\(expired\)/)).toBeVisible({ timeout: 10_000 });
+    await browserExpect(player.getByText(/\(expired\)/)).toBeVisible({ timeout: 3_000 });
     await browserExpect(player.getByText("No active effects.")).toBeVisible();
   } finally {
     await browser.close();
   }
 }, 30_000);
+
+type Snapshot = { role: string; character?: { effects: { id: string }[] }; characters?: { connected: boolean }[] };
+
+async function subscribe(token: string) {
+  const controller = new AbortController();
+  const response = await fetch(origin + "/api/session/events", {
+    headers: { Authorization: "Bearer " + token }, signal: controller.signal,
+  });
+  expect(response.status).toBe(200);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  return {
+    close: () => controller.abort(),
+    async next(): Promise<Snapshot> {
+      while (true) {
+        const boundary = buffer.indexOf("\n\n");
+        if (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (frame.startsWith("data: ")) return JSON.parse(frame.slice(6));
+        } else {
+          const { value, done } = await reader.read();
+          if (done) throw new Error("Stream closed before the expected snapshot");
+          buffer += value;
+        }
+      }
+    },
+  };
+}
+
+test("stream reconnect restores missed changes without leaking them to other streams", async () => {
+  const dm = await roomToken();
+  const first = await addCharacter(dm, "Mira");
+  const sibling = await addCharacter(dm, "Tamsin");
+  const other = await addCharacter(await roomToken(), "Mira");
+  const dmStream = await subscribe(dm);
+  const siblingStream = await subscribe(sibling.token);
+  const outsiderStream = await subscribe(other.token);
+  const firstStream = await subscribe(first.token);
+  let resumed: Awaited<ReturnType<typeof subscribe>> | undefined;
+  try {
+    await dmStream.next();
+    await siblingStream.next();
+    await outsiderStream.next();
+    expect((await firstStream.next()).character?.effects).toEqual([]);
+    let view = await dmStream.next();
+    while (!view.characters?.every((entry) => entry.connected)) view = await dmStream.next();
+
+    firstStream.close();
+    view = await dmStream.next();
+    while (view.characters?.[0].connected) view = await dmStream.next();
+    expect(view.characters?.map((entry) => entry.connected)).toEqual([false, true]);
+    const id = randomUUID();
+    const route = "characters/" + first.character.id + "/effects/record";
+    const effect = { category: "short", roll: 1, duration: 2, recordId: id };
+    expect((await api(route, dm, effect)).status).toBe(201);
+    expect((await api(route, dm, effect)).status).toBe(201);
+
+    resumed = await subscribe(first.token);
+    expect((await resumed.next()).character?.effects).toEqual([expect.objectContaining({ id })]);
+    const leaked = await Promise.race([
+      siblingStream.next(), outsiderStream.next(),
+      new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+    ]);
+    expect(leaked).toBeNull();
+  } finally {
+    firstStream.close();
+    resumed?.close();
+    siblingStream.close();
+    outsiderStream.close();
+    dmStream.close();
+  }
+}, 10_000);
