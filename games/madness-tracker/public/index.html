@@ -13,23 +13,30 @@
     <h1>Madness Tracker</h1>
     <p id="status" role="status"></p>
     <section id="welcome" hidden>
-      <button id="create">Create a room</button>
-      <p>Returning? Open your saved DM or character link.</p>
+      <form id="create-room">
+        <label>DM username <input name="username" maxlength="80" required></label>
+        <button>Create a room</button>
+      </form>
+      <form id="join-room">
+        <label>Room code <input name="code" maxlength="6" required></label>
+        <label>Username <input name="username" maxlength="80" required></label>
+        <label>DM password <input name="password" type="password" maxlength="10"></label>
+        <button>Join room</button>
+      </form>
+      <p>Anyone with the room code and an offline player's username can see that character's history.</p>
     </section>
+    <button id="leave" hidden>Leave room</button>
     <section id="dm" hidden>
       <h2>Party roster</h2>
-      <label for="return-link">DM return link</label>
-      <input id="return-link" readonly>
-      <form id="new-character">
-        <label for="name">Character name</label>
-        <div class="row">
-          <input id="name" name="name" maxlength="80" required>
-          <button>Add character</button>
-        </div>
-      </form>
-      <div id="invitation" hidden>
-        <label for="invite-link">Copy the private invitation for the new character</label>
-        <input id="invite-link" readonly>
+      <label>Room code <input id="room-code" readonly></label>
+      <button type="button" data-copy="room-code">Copy code</button>
+      <label>Join link <input id="join-link" readonly></label>
+      <button type="button" data-copy="join-link">Copy link</button>
+      <div id="credentials" hidden>
+        <label>New DM password <input id="room-password" readonly></label>
+        <button type="button" data-copy="room-password">Copy password</button>
+        <p>Save this password now. You will need it to return as DM.</p>
+        <button type="button" id="dismiss-password">Hide password</button>
       </div>
       <p id="empty">No characters yet.</p>
       <ul id="roster"></ul>

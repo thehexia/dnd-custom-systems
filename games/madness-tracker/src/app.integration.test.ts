@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
@@ -61,35 +62,93 @@ async function api(path: string, token?: string, body?: object) {
   return { status: response.status, data: await response.json() };
 }
 
+const rooms = new Map<string, { code: string; password: string }>();
+
 async function roomToken() {
-  const created = await api("rooms", undefined, {});
+  const created = await api("rooms", undefined, { username: "DM" });
   expect(created.status).toBe(201);
-  return created.data.token as string;
+  const { token, code, password } = created.data;
+  expect(code).toMatch(/^[23456789A-HJ-NP-Z]{6}$/);
+  expect(password).toHaveLength(10);
+  rooms.set(token, { code, password });
+  return token as string;
+}
+
+function join(dm: string, username: string, password?: string) {
+  return api("rooms/join", undefined, { code: rooms.get(dm)!.code, username, password });
 }
 
 async function addCharacter(dm: string, name: string) {
-  const created = await api("characters", dm, { name });
-  expect(created.status).toBe(201);
-  return created.data as { token: string; character: { id: string; name: string } };
+  const joined = await join(dm, name);
+  expect(joined.status).toBe(200);
+  const { token } = joined.data;
+  const { id } = (await api("session", token)).data.character;
+  return { token, character: { id, name } };
 }
 
 test("DM and player recover their respective views after server restart", async () => {
   const dm = await roomToken();
   const player = await addCharacter(dm, "Mira");
-
+  const { code, password } = rooms.get(dm)!;
+  const row = await database.room.findUniqueOrThrow({ where: { code } });
+  expect(row.passwordHash).not.toBe(password);
   await stopServer();
   await startServer();
 
-  expect(await api("session", dm)).toEqual({
+  expect((await api("session", dm)).status).toBe(401);
+  expect((await join(dm, "DM")).status).toBe(403);
+  expect((await join(dm, "DM", "aaaaaaaaaa")).status).toBe(403);
+  const returnedDm = await join(dm, "DM", password);
+  const returnedPlayer = await join(dm, "Mira");
+  expect(returnedDm.data).not.toHaveProperty("password");
+  expect(await api("session", returnedDm.data.token)).toEqual({
     status: 200,
     data: { role: "dm", characters: [{ ...player.character, effects: [] }] },
   });
-  expect(await api("session", player.token)).toEqual({
+  expect(await api("session", returnedPlayer.data.token)).toEqual({
     status: 200,
     data: { role: "player", character: { ...player.character, effects: [] } },
   });
-  expect(await database.room.findUnique({ where: { dmDigest: dm } })).toBeNull();
-  expect(await database.character.findUnique({ where: { inviteDigest: player.token } })).toBeNull();
+});
+
+test("retires populated legacy rooms and rejects legacy credentials", async () => {
+  const legacy = "a".repeat(43);
+  const runSql = async (sql: string, db = "legacy") => {
+    const result = await postgres.exec(["psql", "-U", postgres.getUsername(), "-d", db, "-v", "ON_ERROR_STOP=1", "-Atc", sql]);
+    expect(result.exitCode, result.output).toBe(0);
+    return result.output.trim();
+  };
+  await runSql("CREATE DATABASE legacy", postgres.getDatabase());
+  const migration = (name: string) => readFileSync(
+    new URL("../prisma/migrations/" + name + "/migration.sql", import.meta.url), "utf8",
+  );
+  await runSql(migration("20261224000000_rooms"));
+  await runSql(migration("20261224001000_effects"));
+  await runSql(`
+    INSERT INTO "Room" VALUES ('old-room', '${legacy}');
+    INSERT INTO "Character" VALUES ('old-character', 'old-room', 'Old player', '${legacy}');
+    INSERT INTO "Effect" ("id", "characterId", "category", "roll", "description")
+      VALUES ('old-effect', 'old-character', 'indefinite', 1, 'Old effect');
+  `);
+  await runSql(migration("20261225020000_room_codes"));
+  expect(await runSql(`SELECT (SELECT count(*) FROM "Room"), (SELECT count(*) FROM "Character"),
+    (SELECT count(*) FROM "Effect")`)).toBe("0|0|0");
+  expect((await api("session", legacy)).status).toBe(401);
+});
+
+test("claims a username only once and releases it on leave", async () => {
+  const dm = await roomToken();
+  const joins = await Promise.all([join(dm, "Mira"), join(dm, "Mira")]);
+  expect(joins.map(({ status }) => status).sort()).toEqual([200, 409]);
+  const { token } = joins.find(({ status }) => status === 200)!.data;
+  const previous = (await api("session", token)).data;
+  const left = await fetch(origin + "/api/session/leave", {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+  });
+  expect(left.status).toBe(204);
+  expect((await api("session", token)).status).toBe(401);
+  const returned = await join(dm, "Mira");
+  expect((await api("session", returned.data.token)).data).toEqual(previous);
 });
 
 test("credentials cannot read another character or change another room", async () => {
@@ -105,9 +164,9 @@ test("credentials cannot read another character or change another room", async (
   });
   expect((await api("session", otherDm)).data.characters).toEqual([{ ...other.character, effects: [] }]);
   expect((await api("session")).status).toBe(401);
-  expect((await api("characters", first.token, { name: "Unauthorized" })).status).toBe(403);
-  expect((await api("characters", undefined, { name: "Unauthorized" })).status).toBe(403);
-  expect((await api("characters", dm, { name: "   " })).status).toBe(400);
+  expect((await api("characters/" + other.character.id + "/effects/preview", first.token, {})).status).toBe(403);
+  expect((await join(dm, "   ")).status).toBe(400);
+  expect((await api("rooms/join", undefined, { code: "ZZZZZZ", username: "Unauthorized" })).status).toBe(404);
   expect(await database.character.count({ where: { name: "Unauthorized" } })).toBe(0);
 });
 
@@ -155,7 +214,8 @@ test("resolves effects once, preserves history, and ignores elapsed wall-clock t
   await database.effect.update({ where: { id: effectId("long") }, data: { recordedAt: new Date(0) } });
   await stopServer();
   await startServer();
-  expect((await api("session", token)).data.character.effects).toEqual(expect.arrayContaining([
+  const returned = await join(dm, "Ivo");
+  expect((await api("session", returned.data.token)).data.character.effects).toEqual(expect.arrayContaining([
     expect.objectContaining({ category: "short", resolution: "expired", duration: 1 }),
     expect.objectContaining({ category: "indefinite", resolution: "cured", duration: null }),
     expect.objectContaining({ category: "long", resolution: null, duration: 10 }),
@@ -170,18 +230,23 @@ test("DM records and resolves effects visible in a separate player browser", asy
     const dm = await dmContext.newPage();
     const player = await playerContext.newPage();
     await dm.goto(origin);
+    await dm.getByLabel("DM username", { exact: true }).fill("Keeper");
     await dm.getByRole("button", { name: "Create a room" }).click();
-    await dm.getByLabel("Character name").fill("Neris");
-    await dm.getByRole("button", { name: "Add character" }).click();
-    const invitation = dm.locator("#invite-link");
+    const invitation = dm.locator("#join-link");
     await browserExpect(invitation).toBeVisible();
+    await browserExpect(dm.getByLabel("New DM password")).toHaveValue(/^[A-Za-z2-9]{10}$/);
+    await player.goto(await invitation.inputValue());
+    await player.getByLabel("Username", { exact: true }).fill("Neris");
     await player.route("**/api/session", async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 5500));
       await route.continue();
-    });
-    await player.goto(await invitation.inputValue());
+    }, { times: 1 });
+    await player.getByRole("button", { name: "Join room" }).click();
     await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible({ timeout: 8000 });
-    await player.unrouteAll({ behavior: "wait" });
+    await player.getByRole("button", { name: "Leave room" }).click();
+    await browserExpect(player.getByLabel("Username", { exact: true })).toHaveValue("Neris");
+    await player.getByRole("button", { name: "Join room" }).click();
+    await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible();
     await browserExpect(player.getByText("No active effects.")).toBeVisible();
 
     await dm.getByLabel("d100 result (blank to roll)", { exact: true }).fill("1");

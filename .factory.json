@@ -1,5 +1,6 @@
 {
   "jiraProject": "DND",
+  "lowInput": true,
   "verify": [
     "npm --prefix games/road-to-survival ci",
     "npm --prefix games/road-to-survival run prisma:generate",

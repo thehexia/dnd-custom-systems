@@ -9,7 +9,9 @@ datasource db {
 
 model Room {
   id         String      @id @default(uuid())
-  dmDigest   String      @unique
+  code         String @unique
+  dmName       String
+  passwordHash String
   characters Character[]
 }
 
@@ -18,10 +20,9 @@ model Character {
   roomId       String
   room         Room   @relation(fields: [roomId], references: [id])
   name         String
-  inviteDigest String @unique
   effects      Effect[]
 
-  @@index([roomId])
+  @@unique([roomId, name])
 }
 
 enum Resolution {
