@@ -17,3 +17,7 @@ button:disabled { opacity: .55; cursor: wait; }
 .row input { flex: 1 1 12rem; }
 li { padding-block: .25rem; overflow-wrap: anywhere; }
 #status:empty { display: none; }
+#roster { list-style: none; padding: 0; }
+#roster > li { border-top: 1px solid #534659; margin-top: 1.5rem; }
+.assignment .row, li .row { margin-block: .6rem; }
+select { display: block; color: inherit; background: #1a171e; padding: .5rem; border-radius: .3rem; font: inherit; }
