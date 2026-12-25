@@ -13,7 +13,7 @@ Depends: none
 Jira: DND-4
 Depends: DND-3
 
-- [ ] 2.1 Implement the three rules tables and duration validation, with unit tests for d100 coverage, boundaries, and all duration categories.
-- [ ] 2.2 Add DM controls to roll or enter effects and durations, confirm assignments, and mark effects expired or cured.
-- [ ] 2.3 Show active effects and resolved history in DM and player views and refresh across connected browsers.
-- [ ] 2.4 Add real-Postgres integration tests for recording, resolution, repeated updates, room isolation, and persistence. Verify the full DM and player flow in separate browser sessions.
+- [x] 2.1 Implement the three rules tables and duration validation, with unit tests for d100 coverage, boundaries, and all duration categories.
+- [x] 2.2 Add DM controls to roll or enter effects and durations, confirm assignments, and mark effects expired or cured.
+- [x] 2.3 Show active effects and resolved history in DM and player views and refresh across connected browsers.
+- [x] 2.4 Add real-Postgres integration tests for recording, resolution, repeated updates, room isolation, and persistence. Verify the full DM and player flow in separate browser sessions.

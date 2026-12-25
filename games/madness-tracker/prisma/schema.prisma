@@ -19,6 +19,27 @@ model Character {
   room         Room   @relation(fields: [roomId], references: [id])
   name         String
   inviteDigest String @unique
+  effects      Effect[]
 
   @@index([roomId])
+}
+
+enum Resolution {
+  expired
+  cured
+}
+
+model Effect {
+  id          String      @id @default(uuid())
+  characterId String
+  character   Character   @relation(fields: [characterId], references: [id])
+  category    String
+  roll        Int
+  description String
+  duration    Int?
+  recordedAt  DateTime    @default(now())
+  resolution  Resolution?
+  resolvedAt  DateTime?
+
+  @@index([characterId, recordedAt])
 }
