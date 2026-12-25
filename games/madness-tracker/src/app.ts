@@ -37,7 +37,8 @@ export function createApp(database: PrismaClient) {
   }
 
   type Identity = { roomId: string; name: string; characterId?: string };
-  type Session = Identity & { expiresAt: number };
+  type Session = Identity & { expiresAt: number; stream?: Stream };
+  type Stream = { refresh(): void; close(): void };
   const sessions = new Map<string, Session>();
   const leaseDuration = 60_000;
 
@@ -45,7 +46,7 @@ export function createApp(database: PrismaClient) {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.get("Authorization") ?? "")?.[1];
     const active = token && sessions.get(digest(token));
     if (!active || active.expiresAt <= Date.now()) return undefined;
-    active.expiresAt = Date.now() + leaseDuration;
+    if (!active.stream) active.expiresAt = Date.now() + leaseDuration;
     return active;
   }
 
@@ -129,31 +130,120 @@ export function createApp(database: PrismaClient) {
 
   app.post("/api/session/leave", (request, response) => {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.get("Authorization") ?? "")?.[1];
-    if (token) sessions.delete(digest(token));
+    if (token) {
+      const key = digest(token);
+      const active = sessions.get(key);
+      sessions.delete(key);
+      active?.stream?.close();
+    }
     response.sendStatus(204);
   });
 
-  app.get("/api/session", api(async (request, response) => {
-    const active = session(request);
+  async function snapshot(active: Session) {
     const select = {
       ...characterView,
       effects: { ...characterView.effects, orderBy: [...characterView.effects.orderBy] },
     };
-    if (active?.characterId) {
-      const character = await database.character.findUnique({ where: { id: active.characterId }, select });
-      if (character) {
-        response.json({ role: "player", character });
-        return;
+    if (active.characterId) {
+      const character = await database.character.findUniqueOrThrow({ where: { id: active.characterId }, select });
+      return { role: "player", character };
+    }
+    const characters = await database.character.findMany({
+      where: { roomId: active.roomId }, select, orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+    const connected = new Set([...sessions.values()].filter((entry) =>
+      entry.roomId === active.roomId && entry.stream).map((entry) => entry.characterId));
+    return {
+      role: "dm",
+      characters: characters.map((character) => ({ ...character, connected: connected.has(character.id) })),
+    };
+  }
+
+  function publish(roomId: string, characterId?: string) {
+    for (const active of sessions.values()) {
+      if (active.roomId === roomId && (!active.characterId || active.characterId === characterId)) {
+        active.stream?.refresh();
       }
-    } else if (active) {
-      const characters = await database.character.findMany({
-        where: { roomId: active.roomId }, select, orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
-      response.json({ role: "dm", characters });
+    }
+  }
+
+  app.get("/api/session", api(async (request, response) => {
+    const active = session(request);
+    if (!active) {
+      response.status(401).json({ error: "Your session expired. Join the room again." });
       return;
     }
-    response.status(401).json({ error: "Your session expired. Join the room again." });
+    response.json(await snapshot(active));
   }));
+
+  app.get("/api/session/events", (request, response) => {
+    const connected = session(request);
+    if (!connected) {
+      response.status(401).json({ error: "Your session expired. Join the room again." });
+      return;
+    }
+    const active = connected;
+    active.stream?.close();
+    response.set({
+      "Content-Type": "text/event-stream",
+      "X-Accel-Buffering": "no",
+    });
+    response.flushHeaders();
+
+    let closed = false;
+    let pending = false;
+    let running = false;
+    let blocked = false;
+
+    function write(frame: string) {
+      if (!closed && !blocked) blocked = !response.write(frame);
+    }
+
+    async function flush() {
+      if (running || closed || blocked) return;
+      running = true;
+      try {
+        while (pending && !closed && !blocked) {
+          pending = false;
+          const view = await snapshot(active);
+          write("data: " + JSON.stringify(view) + "\n\n");
+        }
+      } catch {
+        stream.close();
+      } finally {
+        running = false;
+      }
+    }
+
+    const stream: Stream = {
+      refresh() {
+        pending = true;
+        void flush();
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        if (active.stream === stream) {
+          active.stream = undefined;
+          active.expiresAt = Date.now() + leaseDuration;
+          if (active.characterId) publish(active.roomId);
+        }
+        response.end();
+      },
+    };
+    const heartbeat = setInterval(() => write(": heartbeat\n\n"), 10_000);
+    response.on("drain", () => {
+      blocked = false;
+      void flush();
+    });
+    response.setTimeout(30_000, stream.close);
+    response.on("close", stream.close);
+    active.expiresAt = Infinity;
+    active.stream = stream;
+    stream.refresh();
+    if (active.characterId) publish(active.roomId);
+  });
 
   app.post("/api/characters/:characterId/effects/:mode(preview|record)", api(async (request, response) => {
     const room = await dmRoom(request);
@@ -192,6 +282,7 @@ export function createApp(database: PrismaClient) {
         response.status(409).json({ error: "This preview was already recorded. Preview the new effect before recording it." });
         return;
       }
+      publish(room.id, character.id);
       response.status(201).json({ recorded: true });
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
@@ -223,6 +314,10 @@ export function createApp(database: PrismaClient) {
       response.status(409).json({ error: "This effect cannot be resolved with that action." });
       return;
     }
+    const resolved = await database.effect.findUniqueOrThrow({
+      where: { id: request.params.effectId }, select: { characterId: true },
+    });
+    publish(room.id, resolved.characterId);
     response.json({ resolution });
   }));
 

@@ -12,12 +12,13 @@ type Effect = {
   duration: number | null;
   resolution: "expired" | "cured" | null;
 };
-type Character = { id: string; name: string; effects: Effect[] };
+type Character = { id: string; name: string; effects: Effect[]; connected?: boolean };
+type SessionView = { role: "dm"; characters: Character[] } | { role: "player"; character: Character };
 const labels: Record<string, string> = { short: "Short-term", long: "Long-term", indefinite: "Indefinite" };
 const panels = new Map<string, HTMLElement>();
 const snapshots = new WeakMap<HTMLElement, string>();
-let renderId = 0;
-let appliedRender = 0;
+const presence = new Map<string, HTMLElement>();
+let subscription: AbortController | undefined;
 
 async function request<T>(path: string, body?: object): Promise<T> {
   const headers: Record<string, string> = {};
@@ -30,24 +31,11 @@ async function request<T>(path: string, body?: object): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const data = await response.json();
-  if (response.status === 401 && path === "session" && headers.Authorization === "Bearer " + token()) resetRoom();
   if (!response.ok) throw new Error(data.error);
   return data;
 }
 
-async function render() {
-  const current = ++renderId;
-  const credential = token();
-  if (!credential) {
-    element("welcome").hidden = false;
-    return;
-  }
-  const session = await request<
-    { role: "dm"; characters: Character[] } |
-    { role: "player"; character: Character }
-  >("session");
-  if (credential !== token() || current < appliedRender) return;
-  appliedRender = current;
+function render(session: SessionView) {
   if (session.role === "dm") {
     for (const character of session.characters) {
       let panel = panels.get(character.id);
@@ -56,13 +44,16 @@ async function render() {
         const heading = document.createElement("h3");
         heading.textContent = character.name;
         panel = document.createElement("div");
-        row.append(heading, assignmentForm(character.id), panel);
+        const connection = document.createElement("p");
+        presence.set(character.id, connection);
+        row.append(heading, connection, assignmentForm(character.id), panel);
         panels.set(character.id, panel);
         const roster = element("roster");
         const next = session.characters.slice(session.characters.indexOf(character) + 1)
           .map(({ id }) => panels.get(id)?.parentElement).find(Boolean);
         roster.insertBefore(row, next ?? null);
       }
+      presence.get(character.id)!.textContent = character.connected ? "Online" : "Offline";
       renderEffects(panel, character.effects, true);
     }
     element("empty").hidden = session.characters.length > 0;
@@ -102,11 +93,7 @@ function renderEffects(panel: HTMLElement, effects: Effect[], dm: boolean) {
           button.onclick = async () => {
             button.disabled = true;
             await perform(async () => {
-              try {
-                await request(`effects/${effect.id}/resolve`, { resolution });
-              } finally {
-                await render();
-              }
+              await request(`effects/${effect.id}/resolve`, { resolution });
             }, `Effect marked ${resolution}.`);
             button.disabled = false;
           };
@@ -189,7 +176,7 @@ function assignmentForm(characterId: string) {
     await perform(async () => {
       await request(`characters/${characterId}/effects/record`, { category, roll, duration: duration ?? undefined, recordId });
       invalidate();
-      await render();
+
     }, "Effect recorded.");
     confirm.disabled = false;
     previewButton.disabled = false;
@@ -225,7 +212,65 @@ function hidePassword() {
   element("credentials").hidden = true;
 }
 
+const connectionStatus = element("connection-status");
+
+async function watchRoom(accessToken: string, signal: AbortSignal) {
+  while (!signal.aborted) {
+    const attempt = new AbortController();
+    const streamSignal = AbortSignal.any([signal, attempt.signal]);
+    const expire = () => attempt.abort();
+    let deadline = setTimeout(expire, 30_000);
+    try {
+      const response = await fetch("/api/session/events", {
+        headers: { Authorization: "Bearer " + accessToken },
+        signal: streamSignal,
+      });
+      if (signal.aborted) return;
+      if (response.status === 401) {
+        resetRoom();
+        status.textContent = "Your session expired. Join the room again.";
+        return;
+      }
+      if (!response.ok || !response.body) throw new Error("Stream unavailable");
+
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      try {
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done || streamSignal.aborted) break;
+          clearTimeout(deadline);
+          deadline = setTimeout(expire, 30_000);
+          buffer += value;
+          let boundary: number;
+          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            if (frame.startsWith("data: ")) {
+              render(JSON.parse(frame.slice(6)) as SessionView);
+              connectionStatus.textContent = "";
+            }
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    } catch {
+      // Network errors retry with the same room session.
+    } finally {
+      clearTimeout(deadline);
+    }
+
+    if (signal.aborted) return;
+    connectionStatus.textContent = "Connection lost. Reconnecting…";
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
 function resetRoom() {
+  subscription?.abort();
+  subscription = undefined;
+  connectionStatus.textContent = "";
   credential = "";
   hidePassword();
   leave.hidden = true;
@@ -234,6 +279,7 @@ function resetRoom() {
   element("welcome").hidden = false;
   element("roster").replaceChildren();
   panels.clear();
+  presence.clear();
 }
 
 type RoomAccess = { token: string; code: string; password?: string };
@@ -261,7 +307,10 @@ function connect(form: HTMLFormElement, path: string) {
       passwordInput.value = "";
       element("welcome").hidden = true;
       leave.hidden = false;
-      await render();
+      subscription?.abort();
+      subscription = new AbortController();
+      connectionStatus.textContent = "Connecting…";
+      void watchRoom(room.token, subscription.signal);
     });
     button.disabled = false;
   };
@@ -278,10 +327,12 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")
     else if (!document.execCommand("copy")) throw new Error("Select and copy the highlighted text.");
   }, "Copied.");
 }
-leave.onclick = () => void perform(async () => {
-  await request("session/leave", {});
+leave.onclick = () => {
+  const notification = request("session/leave", {});
   resetRoom();
-});
+  status.textContent = "";
+  void notification.catch(() => {});
+};
 
 window.addEventListener("pagehide", (event) => {
   if (token() && !event.persisted) {
@@ -294,5 +345,4 @@ if (location.hash) {
   history.replaceState(null, "", location.pathname + location.search);
   status.textContent = "This invitation expired. Ask your DM for a new room code.";
 }
-void render();
-window.setInterval(() => { if (token()) void render().catch((error: Error) => { status.textContent = error.message; }); }, 5000);
+element("welcome").hidden = false;

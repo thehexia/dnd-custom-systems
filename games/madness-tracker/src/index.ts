@@ -9,6 +9,7 @@ const server = createApp(database).listen(port, () => {
 
 function stop() {
   server.close(() => { void database.$disconnect(); });
+  server.closeAllConnections();
 }
 
 process.once("SIGTERM", stop);
