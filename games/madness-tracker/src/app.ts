@@ -1,8 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { isCategory, prepareEffect } from "./rules.js";
+
+import { hashPassword, roomCode, roomPassword, verifyPassword } from "./roomCredentials.js";
 
 const createToken = () => randomBytes(32).toString("base64url");
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -34,69 +36,123 @@ export function createApp(database: PrismaClient) {
     };
   }
 
-  function credential(request: express.Request) {
+  type Identity = { roomId: string; name: string; characterId?: string };
+  type Session = Identity & { expiresAt: number };
+  const sessions = new Map<string, Session>();
+  const leaseDuration = 60_000;
+
+  function session(request: express.Request): Session | undefined {
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.get("Authorization") ?? "")?.[1];
-    return token ? digest(token) : null;
+    const active = token && sessions.get(digest(token));
+    if (!active || active.expiresAt <= Date.now()) return undefined;
+    active.expiresAt = Date.now() + leaseDuration;
+    return active;
   }
 
-  async function dmRoom(request: express.Request) {
-    const key = credential(request);
-    if (!key) return null;
-    return database.room.findUnique({ where: { dmDigest: key }, select: { id: true } });
-  }
-
-  app.post("/api/rooms", api(async (_request, response) => {
+  function issueSession(identity: Identity) {
+    for (const [key, active] of sessions) {
+      if (active.expiresAt <= Date.now()) sessions.delete(key);
+      else if (active.roomId === identity.roomId && active.name === identity.name) return null;
+    }
     const token = createToken();
-    await database.room.create({ data: { dmDigest: digest(token) } });
-    response.status(201).json({ token });
+    sessions.set(digest(token), { ...identity, expiresAt: Date.now() + leaseDuration });
+    return token;
+  }
+
+  function dmRoom(request: express.Request) {
+    const active = session(request);
+    return active && !active.characterId ? { id: active.roomId } : null;
+  }
+
+  const username = (value: unknown) => typeof value === "string" ? value.trim() : "";
+
+  app.post("/api/rooms", api(async (request, response) => {
+    const name = username(request.body?.username);
+    if (!name || name.length > 80) {
+      response.status(400).json({ error: "Enter a username of 1 to 80 characters." });
+      return;
+    }
+    const password = roomPassword();
+    const passwordHash = await hashPassword(password);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const room = await database.room.create({ data: { code: roomCode(), dmName: name, passwordHash } });
+        const token = issueSession({ roomId: room.id, name });
+        response.status(201).json({ token, code: room.code, password });
+        return;
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+      }
+    }
+    response.status(503).json({ error: "Could not reserve a room code. Try again." });
   }));
 
-  app.get("/api/session", api(async (request, response) => {
-    const key = credential(request);
-    if (key) {
-      const room = await database.room.findUnique({
-        where: { dmDigest: key },
-        select: { characters: { select: {
-          ...characterView,
-          effects: { ...characterView.effects, orderBy: [...characterView.effects.orderBy] },
-        }, orderBy: [{ name: "asc" }, { id: "asc" }] } },
-      });
-      if (room) {
-        response.json({ role: "dm", characters: room.characters });
+  app.post("/api/rooms/join", api(async (request, response) => {
+    const name = username(request.body?.username);
+    const code = username(request.body?.code).toUpperCase();
+    if (!name || name.length > 80 || !/^[23456789A-HJ-NP-Z]{6}$/.test(code)) {
+      response.status(400).json({ error: "Enter a valid room code and username." });
+      return;
+    }
+    const room = await database.room.findUnique({ where: { code } });
+    if (!room) {
+      response.status(404).json({ error: "Room not found." });
+      return;
+    }
+
+    const identity: Identity = { roomId: room.id, name };
+    if (name === room.dmName) {
+      const password = request.body?.password;
+      if (typeof password !== "string" || password.length !== 10 ||
+          !await verifyPassword(password, room.passwordHash)) {
+        response.status(403).json({ error: "Enter the DM password to return as this username." });
         return;
       }
-      const character = await database.character.findUnique({
-        where: { inviteDigest: key },
-        select: {
-          ...characterView,
-          effects: { ...characterView.effects, orderBy: [...characterView.effects.orderBy] },
-        },
+    } else {
+      await database.character.createMany({
+        data: [{ roomId: room.id, name }],
+        skipDuplicates: true,
       });
+      const character = await database.character.findUniqueOrThrow({
+        where: { roomId_name: { roomId: room.id, name } },
+        select: characterFields,
+      });
+      identity.characterId = character.id;
+    }
+    const token = issueSession(identity);
+    if (!token) {
+      response.status(409).json({ error: "This username is already connected." });
+      return;
+    }
+    response.json({ token, code });
+  }));
+
+  app.post("/api/session/leave", (request, response) => {
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.get("Authorization") ?? "")?.[1];
+    if (token) sessions.delete(digest(token));
+    response.sendStatus(204);
+  });
+
+  app.get("/api/session", api(async (request, response) => {
+    const active = session(request);
+    const select = {
+      ...characterView,
+      effects: { ...characterView.effects, orderBy: [...characterView.effects.orderBy] },
+    };
+    if (active?.characterId) {
+      const character = await database.character.findUnique({ where: { id: active.characterId }, select });
       if (character) {
         response.json({ role: "player", character });
         return;
       }
-    }
-    response.status(401).json({ error: "This room or character link is invalid." });
-  }));
-
-  app.post("/api/characters", api(async (request, response) => {
-    const room = await dmRoom(request);
-    if (!room) {
-      response.status(403).json({ error: "A DM link is required to add characters." });
+    } else if (active) {
+      const characters = await database.character.findMany({
+        where: { roomId: active.roomId }, select, orderBy: [{ name: "asc" }, { id: "asc" }],
+      });
+      response.json({ role: "dm", characters });
       return;
     }
-    const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
-    if (!name || name.length > 80) {
-      response.status(400).json({ error: "Enter a character name of 1 to 80 characters." });
-      return;
-    }
-    const token = createToken();
-    const character = await database.character.create({
-      data: { roomId: room.id, name, inviteDigest: digest(token) },
-      select: characterFields,
-    });
-    response.status(201).json({ character, token });
+    response.status(401).json({ error: "Your session expired. Join the room again." });
   }));
 
   app.post("/api/characters/:characterId/effects/:mode(preview|record)", api(async (request, response) => {
@@ -106,7 +162,7 @@ export function createApp(database: PrismaClient) {
       select: { id: true },
     });
     if (!character) {
-      response.status(403).json({ error: "A DM link for this character’s room is required." });
+      response.status(403).json({ error: "DM access for this character’s room is required." });
       return;
     }
     const { category, roll, duration, recordId } = request.body ?? {};
@@ -146,7 +202,7 @@ export function createApp(database: PrismaClient) {
   app.post("/api/effects/:effectId/resolve", api(async (request, response) => {
     const room = await dmRoom(request);
     if (!room) {
-      response.status(403).json({ error: "A DM link is required to resolve effects." });
+      response.status(403).json({ error: "DM access is required to resolve effects." });
       return;
     }
     const resolution = request.body?.resolution;

@@ -1,7 +1,9 @@
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const status = element("status");
-const token = () => location.hash.slice(1);
-const link = (credential: string) => new URL("/#" + credential, location.origin).href;
+let credential = "";
+const token = () => credential;
+const link = (code: string) => new URL("/?room=" + encodeURIComponent(code), location.origin).href;
+const remembered = (code: string) => "madness:lastUsername:" + code;
 type Effect = {
   id: string;
   category: string;
@@ -26,7 +28,9 @@ async function request<T>(path: string, body?: object): Promise<T> {
     method: body ? "POST" : "GET",
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (response.status === 204) return undefined as T;
   const data = await response.json();
+  if (response.status === 401 && path === "session" && headers.Authorization === "Bearer " + token()) resetRoom();
   if (!response.ok) throw new Error(data.error);
   return data;
 }
@@ -45,7 +49,6 @@ async function render() {
   if (credential !== token() || current < appliedRender) return;
   appliedRender = current;
   if (session.role === "dm") {
-    element<HTMLInputElement>("return-link").value = link(credential);
     for (const character of session.characters) {
       let panel = panels.get(character.id);
       if (!panel) {
@@ -204,39 +207,92 @@ async function perform(action: () => Promise<void>, message = "") {
   }
 }
 
-const createButton = element<HTMLButtonElement>("create");
-createButton.addEventListener("click", async () => {
-  const button = createButton;
-  button.disabled = true;
-  await perform(async () => {
-    const room = await request<{ token: string }>("rooms", {});
-    history.replaceState(null, "", link(room.token));
-    element("welcome").hidden = true;
-    await render();
-  }, "Room created. Save your DM return link.");
-  button.disabled = false;
-});
+const join = element<HTMLFormElement>("join-room");
+const codeInput = join.elements.namedItem("code") as HTMLInputElement;
+const nameInput = join.elements.namedItem("username") as HTMLInputElement;
+const leave = element<HTMLButtonElement>("leave");
 
-const form = element<HTMLFormElement>("new-character");
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = form.querySelector("button")!;
-  button.disabled = true;
-  await perform(async () => {
-    const created = await request<{ token: string }>("characters", { name: element<HTMLInputElement>("name").value });
-    element<HTMLInputElement>("invite-link").value = link(created.token);
-    element("invitation").hidden = false;
-    form.reset();
-    await render();
-  }, "Character added.");
-  button.disabled = false;
-});
-
-for (const id of ["return-link", "invite-link"]) {
-  const input = element<HTMLInputElement>(id);
-  input.addEventListener("focus", () => input.select());
+function fillName() {
+  nameInput.value = localStorage.getItem(remembered(codeInput.value.trim().toUpperCase())) ?? "";
 }
 
-window.addEventListener("hashchange", () => location.reload());
-void perform(render);
-window.setInterval(() => { if (token()) void render().catch(() => {}); }, 5000);
+codeInput.value = new URLSearchParams(location.search).get("room")?.slice(0, 6) ?? "";
+fillName();
+codeInput.addEventListener("change", fillName);
+
+function hidePassword() {
+  element<HTMLInputElement>("room-password").value = "";
+  element("credentials").hidden = true;
+}
+
+function resetRoom() {
+  credential = "";
+  hidePassword();
+  leave.hidden = true;
+  element("dm").hidden = true;
+  element("player").hidden = true;
+  element("welcome").hidden = false;
+  element("roster").replaceChildren();
+  panels.clear();
+}
+
+type RoomAccess = { token: string; code: string; password?: string };
+
+function connect(form: HTMLFormElement, path: string) {
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button")!;
+    button.disabled = true;
+    await perform(async () => {
+      const values = Object.fromEntries(new FormData(form));
+      const room = await request<RoomAccess>(path, values);
+      credential = room.token;
+      history.replaceState(null, "", link(room.code));
+      localStorage.setItem(remembered(room.code), String(values.username).trim());
+      codeInput.value = room.code;
+      fillName();
+      element<HTMLInputElement>("room-code").value = room.code;
+      element<HTMLInputElement>("join-link").value = link(room.code);
+      if (room.password) {
+        element<HTMLInputElement>("room-password").value = room.password;
+        element("credentials").hidden = false;
+      }
+      const passwordInput = join.elements.namedItem("password") as HTMLInputElement;
+      passwordInput.value = "";
+      element("welcome").hidden = true;
+      leave.hidden = false;
+      await render();
+    });
+    button.disabled = false;
+  };
+}
+connect(element<HTMLFormElement>("create-room"), "rooms");
+connect(join, "rooms/join");
+
+element("dismiss-password").onclick = hidePassword;
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+  button.onclick = () => void perform(async () => {
+    const field = element<HTMLInputElement>(button.dataset.copy!);
+    field.select();
+    if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+    else if (!document.execCommand("copy")) throw new Error("Select and copy the highlighted text.");
+  }, "Copied.");
+}
+leave.onclick = () => void perform(async () => {
+  await request("session/leave", {});
+  resetRoom();
+});
+
+window.addEventListener("pagehide", (event) => {
+  if (token() && !event.persisted) {
+    void fetch("/api/session/leave", {
+      method: "POST", headers: { Authorization: "Bearer " + token() }, keepalive: true,
+    }).catch(() => {});
+  }
+});
+if (location.hash) {
+  history.replaceState(null, "", location.pathname + location.search);
+  status.textContent = "This invitation expired. Ask your DM for a new room code.";
+}
+void render();
+window.setInterval(() => { if (token()) void render().catch((error: Error) => { status.textContent = error.message; }); }, 5000);

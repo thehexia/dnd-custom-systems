@@ -3,10 +3,10 @@ Jira: DND-6
 Depends: none
 
 
-- [ ] 1.1 Add the tracker-only Prisma migration, unique room and character keys, credential generation and hashed DM password verification. Retire legacy access and document backup and restore.
-- [ ] 1.2 Implement create, join and return with role-bound sessions, exclusive active names and disconnect cleanup. Preserve DM writes and player read restrictions.
-- [ ] 1.3 Replace invitations and manual character creation with copyable credentials, shared links, remembered names, privacy warnings and retryable errors. Update the README.
-- [ ] 1.4 Test credential rules, real PostgreSQL migration, concurrent joins, invalid access, role isolation and restart persistence. Exercise creation, sharing and return in Playwright and run the tracker build and suites.
+- [x] 1.1 Add the tracker-only Prisma migration, unique room and character keys, credential generation and hashed DM password verification. Retire legacy access and document backup and restore.
+- [x] 1.2 Implement create, join and return with role-bound sessions, exclusive active names and disconnect cleanup. Preserve DM writes and player read restrictions.
+- [x] 1.3 Replace invitations and manual character creation with copyable credentials, shared links, remembered names, privacy warnings and retryable errors. Update the README.
+- [x] 1.4 Test credential rules, real PostgreSQL migration, concurrent joins, invalid access, role isolation and restart persistence. Exercise creation, sharing and return in Playwright and run the tracker build and suites.
 
 ## 2. Show live effects and player presence
 Jira: DND-7
