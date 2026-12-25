@@ -1,0 +1,23 @@
+{
+  "name": "madness-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node --env-file=.env dist/index.js",
+    "db:migrate": "prisma migrate deploy",
+    "test:integration": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.0",
+    "express": "4.21.2"
+  },
+  "devDependencies": {
+    "@types/express": "4.17.21",
+    "@types/node": "22.15.30",
+    "prisma": "6.19.0",
+    "typescript": "5.8.3",
+    "vitest": "4.1.10",
+    "@testcontainers/postgresql": "12.1.0"
+  }
+}

@@ -3,10 +3,10 @@
 Jira: DND-3
 Depends: none
 
-- [ ] 1.1 Scaffold the standalone game, configure Prisma and local Postgres, and document startup and verification.
-- [ ] 1.2 Implement room creation, DM return access, character creation, and character invitations with server-side access checks.
-- [ ] 1.3 Build the DM roster and player character view using separate browser sessions.
-- [ ] 1.4 Add real-Postgres integration tests for reconnects, credential scope, and denial of unauthorized reads and writes.
+- [x] 1.1 Scaffold the standalone game, configure Prisma and local Postgres, and document startup and verification.
+- [x] 1.2 Implement room creation, DM return access, character creation, and character invitations with server-side access checks.
+- [x] 1.3 Build the DM roster and player character view using separate browser sessions.
+- [x] 1.4 Add real-Postgres integration tests for reconnects, credential scope, and denial of unauthorized reads and writes.
 
 ## 2. Madness effects and history
 
