@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import type { PrismaClient } from "@prisma/client";
@@ -109,20 +109,33 @@ export function createApp(database: PrismaClient) {
       response.status(403).json({ error: "A DM link for this character’s room is required." });
       return;
     }
-    const { category, roll, duration } = request.body ?? {};
+    const { category, roll, duration, recordId } = request.body ?? {};
     const recording = request.params.mode === "record";
     if (!isCategory(category) || (recording && (roll === undefined || (category !== "indefinite" && duration === undefined)))) {
       response.status(400).json({ error: "Choose a category and confirm the table result and applicable duration." });
+      return;
+    }
+    if (recording && (typeof recordId !== "string" || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(recordId))) {
+      response.status(400).json({ error: "Preview the effect before recording it." });
       return;
     }
 
     try {
       const effect = prepareEffect(category, roll, duration);
       if (!recording) {
-        response.json(effect);
+        response.json({ ...effect, recordId: randomUUID() });
         return;
       }
-      await database.effect.create({ data: { ...effect, characterId: character.id } });
+      await database.effect.createMany({
+        data: [{ id: recordId, ...effect, characterId: character.id }],
+        skipDuplicates: true,
+      });
+      const record = await database.effect.findUniqueOrThrow({ where: { id: recordId } });
+      if (record.characterId !== character.id || record.category !== effect.category ||
+          record.roll !== effect.roll || record.duration !== effect.duration) {
+        response.status(409).json({ error: "This preview was already recorded. Preview the new effect before recording it." });
+        return;
+      }
       response.status(201).json({ recorded: true });
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;

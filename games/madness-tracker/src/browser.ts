@@ -15,6 +15,7 @@ const labels: Record<string, string> = { short: "Short-term", long: "Long-term",
 const panels = new Map<string, HTMLElement>();
 const snapshots = new WeakMap<HTMLElement, string>();
 let renderId = 0;
+let appliedRender = 0;
 
 async function request<T>(path: string, body?: object): Promise<T> {
   const headers: Record<string, string> = {};
@@ -41,7 +42,8 @@ async function render() {
     { role: "dm"; characters: Character[] } |
     { role: "player"; character: Character }
   >("session");
-  if (credential !== token() || current !== renderId) return;
+  if (credential !== token() || current < appliedRender) return;
+  appliedRender = current;
   if (session.role === "dm") {
     element<HTMLInputElement>("return-link").value = link(credential);
     for (const character of session.characters) {
@@ -136,7 +138,8 @@ function assignmentForm(characterId: string) {
   const confirm = form.querySelector<HTMLButtonElement>("[data-confirm]")!;
   const previewButton = form.querySelector<HTMLButtonElement>('button:not([type])')!;
   const preview = form.querySelector<HTMLElement>("[data-preview]")!;
-  let result: Pick<Effect, "category" | "roll" | "description" | "duration"> | undefined;
+  type Preview = Pick<Effect, "category" | "roll" | "description" | "duration"> & { recordId: string };
+  let result: Preview | undefined;
   let revision = 0;
   function invalidate() {
     revision++;
@@ -167,7 +170,7 @@ function assignmentForm(characterId: string) {
     confirm.hidden = true;
     previewButton.disabled = true;
     await perform(async () => {
-      const effect = await request<NonNullable<typeof result>>(`characters/${characterId}/effects/preview`, body);
+      const effect = await request<Preview>(`characters/${characterId}/effects/preview`, body);
       if (current !== revision) return;
       result = effect;
       preview.textContent = describe(effect);
@@ -179,9 +182,9 @@ function assignmentForm(characterId: string) {
     if (!result) return;
     confirm.disabled = true;
     previewButton.disabled = true;
-    const { category, roll, duration } = result;
+    const { category, roll, duration, recordId } = result;
     await perform(async () => {
-      await request(`characters/${characterId}/effects/record`, { category, roll, duration: duration ?? undefined });
+      await request(`characters/${characterId}/effects/record`, { category, roll, duration: duration ?? undefined, recordId });
       invalidate();
       await render();
     }, "Effect recorded.");

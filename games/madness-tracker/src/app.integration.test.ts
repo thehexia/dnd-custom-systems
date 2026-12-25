@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import { PrismaClient } from "@prisma/client";
 import { chromium, expect as browserExpect } from "@playwright/test";
@@ -117,13 +118,17 @@ test("records only confirmed valid effects and scopes them to the intended chara
   const sibling = await addCharacter(dm, "Orin");
   const route = "characters/" + character.id + "/effects/";
   const result = { category: "long", roll: 46, duration: 20 };
-  expect((await api(route + "preview", dm, result)).status).toBe(200);
+  const preview = await api(route + "preview", dm, result);
+  expect(preview.status).toBe(200);
+  const record = { ...result, recordId: preview.data.recordId };
   expect((await api("session", token)).data.character.effects).toEqual([]);
-  expect((await api(route + "record", token, result)).status).toBe(403);
-  expect((await api(route + "record", outsider, result)).status).toBe(403);
-  expect((await api(route + "record", dm, { ...result, duration: 15 })).status).toBe(400);
-  expect((await api(route + "record", dm, { ...result, roll: 101 })).status).toBe(400);
-  expect((await api(route + "record", dm, result)).status).toBe(201);
+  expect((await api(route + "record", token, record)).status).toBe(403);
+  expect((await api(route + "record", outsider, record)).status).toBe(403);
+  expect((await api(route + "record", dm, { ...record, duration: 15 })).status).toBe(400);
+  expect((await api(route + "record", dm, { ...record, roll: 101 })).status).toBe(400);
+  const saves = await Promise.all([api(route + "record", dm, record), api(route + "record", dm, record)]);
+  expect(saves.map(({ status }) => status)).toEqual([201, 201]);
+  expect((await api(route + "record", dm, { ...record, duration: 30 })).status).toBe(409);
   expect((await api("session", token)).data.character.effects).toEqual([
     expect.objectContaining({ ...result, resolution: null }),
   ]);
@@ -135,9 +140,9 @@ test("resolves effects once, preserves history, and ignores elapsed wall-clock t
   const otherDm = await roomToken();
   const { character, token } = await addCharacter(dm, "Ivo");
   const route = "characters/" + character.id + "/effects/record";
-  await api(route, dm, { category: "short", roll: 1, duration: 1 });
-  await api(route, dm, { category: "indefinite", roll: 3 });
-  await api(route, dm, { category: "long", roll: 90, duration: 10 });
+  await api(route, dm, { category: "short", roll: 1, duration: 1, recordId: randomUUID() });
+  await api(route, dm, { category: "indefinite", roll: 3, recordId: randomUUID() });
+  await api(route, dm, { category: "long", roll: 90, duration: 10, recordId: randomUUID() });
   const effects = (await api("session", token)).data.character.effects;
   const effectId = (category: string) => effects.find((effect: { category: string }) => effect.category === category).id;
   const resolve = (category: string, credential: string, resolution: string) =>
@@ -170,8 +175,13 @@ test("DM records and resolves effects visible in a separate player browser", asy
     await dm.getByRole("button", { name: "Add character" }).click();
     const invitation = dm.locator("#invite-link");
     await browserExpect(invitation).toBeVisible();
+    await player.route("**/api/session", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 5500));
+      await route.continue();
+    });
     await player.goto(await invitation.inputValue());
-    await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible();
+    await browserExpect(player.getByRole("heading", { name: "Neris" })).toBeVisible({ timeout: 8000 });
+    await player.unrouteAll({ behavior: "wait" });
     await browserExpect(player.getByText("No active effects.")).toBeVisible();
 
     await dm.getByLabel("d100 result (blank to roll)", { exact: true }).fill("1");
